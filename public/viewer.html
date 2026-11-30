@@ -13,7 +13,7 @@
   button.secondary { background:#333; }
   #status { margin-left:auto; font-size:14px; opacity:.85; }
   main { flex:1; display:flex; align-items:center; justify-content:center; min-height:0; }
-  canvas { max-width:100%; max-height:100%; background:#000; }
+  canvas { max-width:100%; max-height:100%; background:#000; cursor:crosshair; touch-action:none; }
 </style>
 </head>
 <body>
@@ -70,6 +70,23 @@ async function decode() {
 
 $('go').onclick = () => { const c = $('code').value.trim().toUpperCase(); if (c.length === 6) connect(c); else setStatus('Code must be 6 characters'); };
 $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('go').click(); });
+// ---- Pointer: show a blue arrow on the TV where you point ----
+let lastSend = 0;
+function sendPointer(e, visible) {
+  if (!ws || ws.readyState !== 1) return;
+  const now = Date.now();
+  if (visible && now - lastSend < 50) return; // about 20 updates per second
+  lastSend = now;
+  const r = canvas.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width;
+  const y = (e.clientY - r.top) / r.height;
+  ws.send(JSON.stringify({ t: 'ptr', x, y, v: visible }));
+}
+canvas.addEventListener('pointermove', (e) => sendPointer(e, true));
+canvas.addEventListener('pointerdown', (e) => { lastSend = 0; sendPointer(e, true); });
+canvas.addEventListener('pointerleave', (e) => { lastSend = 0; sendPointer(e, false); });
+canvas.addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') { lastSend = 0; sendPointer(e, false); } });
+
 $('full').onclick = () => { (canvas.requestFullscreen || canvas.webkitRequestFullscreen).call(canvas); };
 </script>
 </body>
