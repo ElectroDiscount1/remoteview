@@ -6,6 +6,7 @@ const { WebSocketServer } = require('ws');
 const PORT = process.env.PORT || 8080;
 const rooms = new Map(); // code -> { tv, viewers:Set, lastFrame }
 const failures = new Map(); // ip -> { count, resetAt }
+const KEYS = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'home', 'recents']);
 
 const server = http.createServer((req, res) => {
   if (req.url === '/health') { res.end('ok'); return; }
@@ -56,12 +57,22 @@ function handle(ws, role, code, ip) {
 
   if (role === 'tv') {
     let r = rooms.get(code);
-    if (!r) { r = { tv: null, viewers: new Set(), lastFrame: null }; rooms.set(code, r); }
+    if (!r) { r = { tv: null, viewers: new Set(), lastFrame: null, state: null }; rooms.set(code, r); }
     if (r.tv) { try { r.tv.close(); } catch {} }
     r.tv = ws;
     r.viewers.forEach((v) => send(v, { status: 'tv-online' }));
     ws.on('message', (data, isBinary) => {
-      if (!isBinary) return;
+      if (!isBinary) {
+        // The TV reports whether it currently allows control.
+        if (data.length > 200) return;
+        let s;
+        try { s = JSON.parse(data.toString()); } catch { return; }
+        if (s && s.t === 'state') {
+          r.state = JSON.stringify({ t: 'state', control: !!s.control, svc: !!s.svc });
+          r.viewers.forEach((v) => { if (v.readyState === 1) v.send(r.state); });
+        }
+        return;
+      }
       r.lastFrame = data;
       r.viewers.forEach((v) => {
         if (v.readyState === 1 && v.bufferedAmount < 2_000_000) v.send(data, { binary: true });
@@ -69,7 +80,7 @@ function handle(ws, role, code, ip) {
     });
     ws.on('close', () => {
       if (r.tv === ws) {
-        r.tv = null; r.lastFrame = null;
+        r.tv = null; r.lastFrame = null; r.state = null;
         r.viewers.forEach((v) => send(v, { status: 'tv-offline' }));
       }
       cleanup(code);
@@ -80,17 +91,28 @@ function handle(ws, role, code, ip) {
     if (!r || !r.tv) { recordFailure(ip); send(ws, { status: 'no-such-code' }); return ws.close(); }
     r.viewers.add(ws);
     send(ws, { status: 'tv-online' });
+    if (r.state) ws.send(r.state);
     if (r.lastFrame) ws.send(r.lastFrame, { binary: true });
     // Pointer messages from the viewer are passed on to the TV (and nothing else).
     ws.on('message', (data, isBinary) => {
       if (isBinary || data.length > 200) return;
       let m;
       try { m = JSON.parse(data.toString()); } catch { return; }
-      if (!m || m.t !== 'ptr') return;
+      if (!m || !r.tv || r.tv.readyState !== 1) return;
       const clamp = (n) => Math.min(1, Math.max(0, Number(n)));
-      const x = clamp(m.x), y = clamp(m.y);
-      if (Number.isNaN(x) || Number.isNaN(y)) return;
-      if (r.tv && r.tv.readyState === 1) r.tv.send(JSON.stringify({ t: 'ptr', x, y, v: !!m.v }));
+      const ok = (...ns) => ns.every((n) => !Number.isNaN(n));
+      if (m.t === 'ptr') {
+        const x = clamp(m.x), y = clamp(m.y);
+        if (ok(x, y)) r.tv.send(JSON.stringify({ t: 'ptr', x, y, v: !!m.v }));
+      } else if (m.t === 'tap') {
+        const x = clamp(m.x), y = clamp(m.y);
+        if (ok(x, y)) r.tv.send(JSON.stringify({ t: 'tap', x, y }));
+      } else if (m.t === 'swipe') {
+        const x1 = clamp(m.x1), y1 = clamp(m.y1), x2 = clamp(m.x2), y2 = clamp(m.y2);
+        if (ok(x1, y1, x2, y2)) r.tv.send(JSON.stringify({ t: 'swipe', x1, y1, x2, y2 }));
+      } else if (m.t === 'key' && KEYS.has(m.k)) {
+        r.tv.send(JSON.stringify({ t: 'key', k: m.k }));
+      }
     });
     ws.on('close', () => { r.viewers.delete(ws); cleanup(code); });
   }
