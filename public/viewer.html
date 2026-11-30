@@ -21,8 +21,19 @@
   <input id="code" maxlength="6" placeholder="CODE" autofocus>
   <button id="go">Connect</button>
   <button id="full" class="secondary">Fullscreen</button>
+  <button id="ctl" class="secondary">Control: OFF</button>
   <span id="status">Enter the 6-character code shown on the TV</span>
 </header>
+<div id="pad" style="display:none;gap:8px;padding:8px 14px;background:#17171a;flex-wrap:wrap;align-items:center">
+  <button class="secondary" data-k="left">&#9664;</button>
+  <button class="secondary" data-k="up">&#9650;</button>
+  <button class="secondary" data-k="down">&#9660;</button>
+  <button class="secondary" data-k="right">&#9654;</button>
+  <button data-k="ok">OK</button>
+  <button class="secondary" data-k="back">Back</button>
+  <button class="secondary" data-k="home">Home</button>
+  <span id="ctlnote" style="font-size:14px;opacity:.85;margin-left:8px"></span>
+</div>
 <main><canvas id="c" width="1280" height="720"></canvas></main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -41,7 +52,9 @@ function connect(code) {
   setStatus('Connecting...');
   ws.onmessage = (e) => {
     if (typeof e.data === 'string') {
-      const s = JSON.parse(e.data).status;
+      const j = JSON.parse(e.data);
+      if (j.t === 'state') { tvAllows = !!j.control; tvSvc = !!j.svc; updateCtl(); return; }
+      const s = j.status;
       if (s === 'tv-online') setStatus('Connected. Watching the TV');
       else if (s === 'tv-offline') setStatus('TV went offline, waiting for it to return...');
       else if (s === 'no-such-code') { setStatus('Code not found. Check it and try again.'); wantCode = null; }
@@ -86,6 +99,42 @@ canvas.addEventListener('pointermove', (e) => sendPointer(e, true));
 canvas.addEventListener('pointerdown', (e) => { lastSend = 0; sendPointer(e, true); });
 canvas.addEventListener('pointerleave', (e) => { lastSend = 0; sendPointer(e, false); });
 canvas.addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') { lastSend = 0; sendPointer(e, false); } });
+
+// ---- Control: click = tap, drag = swipe, arrow keys/Enter/Esc work too ----
+let ctlMode = false, tvAllows = false, tvSvc = false, downAt = null;
+function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+function norm(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+}
+function updateCtl() {
+  $('ctl').textContent = ctlMode ? 'Control: ON' : 'Control: OFF';
+  $('ctl').style.background = ctlMode ? '#16a34a' : '';
+  $('pad').style.display = ctlMode ? 'flex' : 'none';
+  $('ctlnote').textContent = !ctlMode ? '' :
+    !tvSvc ? 'Control is not set up on the TV yet' :
+    !tvAllows ? 'Ask them to turn Helper Control ON (third button on the TV)' :
+    'The TV allows control';
+}
+$('ctl').onclick = () => { ctlMode = !ctlMode; updateCtl(); };
+document.querySelectorAll('#pad button[data-k]').forEach((b) => { b.onclick = () => send({ t: 'key', k: b.dataset.k }); });
+canvas.addEventListener('pointerdown', (e) => { if (ctlMode) downAt = norm(e); });
+canvas.addEventListener('pointerup', (e) => {
+  if (!ctlMode || !downAt) return;
+  const up = norm(e);
+  const moved = Math.hypot(up.x - downAt.x, up.y - downAt.y);
+  if (moved < 0.02) send({ t: 'tap', x: downAt.x, y: downAt.y });
+  else send({ t: 'swipe', x1: downAt.x, y1: downAt.y, x2: up.x, y2: up.y });
+  downAt = null;
+});
+const KEYMAP = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'ok', Escape: 'back', Backspace: 'back', Home: 'home' };
+window.addEventListener('keydown', (e) => {
+  if (!ctlMode) return;
+  const a = document.activeElement;
+  if (a && a.tagName === 'INPUT') return;
+  const k = KEYMAP[e.key];
+  if (k) { e.preventDefault(); send({ t: 'key', k }); }
+});
 
 $('full').onclick = () => { (canvas.requestFullscreen || canvas.webkitRequestFullscreen).call(canvas); };
 </script>
