@@ -81,6 +81,17 @@ function handle(ws, role, code, ip) {
     r.viewers.add(ws);
     send(ws, { status: 'tv-online' });
     if (r.lastFrame) ws.send(r.lastFrame, { binary: true });
+    // Pointer messages from the viewer are passed on to the TV (and nothing else).
+    ws.on('message', (data, isBinary) => {
+      if (isBinary || data.length > 200) return;
+      let m;
+      try { m = JSON.parse(data.toString()); } catch { return; }
+      if (!m || m.t !== 'ptr') return;
+      const clamp = (n) => Math.min(1, Math.max(0, Number(n)));
+      const x = clamp(m.x), y = clamp(m.y);
+      if (Number.isNaN(x) || Number.isNaN(y)) return;
+      if (r.tv && r.tv.readyState === 1) r.tv.send(JSON.stringify({ t: 'ptr', x, y, v: !!m.v }));
+    });
     ws.on('close', () => { r.viewers.delete(ws); cleanup(code); });
   }
   ws.on('error', () => {});
